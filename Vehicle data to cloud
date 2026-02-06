@@ -25,7 +25,7 @@ char pass[] = "123456789";
 
 // ------------------- SIM808 -------------------
 HardwareSerial sim808(1);
-const String MY_PHONE = "+917588161021";
+const String MY_PHONE = "+91 your phone no";
 
 // ------------------- Hall Sensor -------------------
 #define HALL_PIN 27
@@ -90,9 +90,9 @@ void setup() {
   accel.setRange(ADXL345_RANGE_16_G);
 
   if (ina219.begin()) {
-    Serial.println("✅ INA219 ready");
+    Serial.println(" INA219 ready");
   } else {
-    Serial.println("❌ INA219 not detected");
+    Serial.println(" INA219 not detected");
   }
 
   if (USE_WIFI) {
@@ -180,7 +180,7 @@ void readADXL345() {
     busVoltage = ina219.getBusVoltage_V();
     current_mA = ina219.getCurrent_mA();
 
-    Serial.print("🔋 INA219 => Voltage: ");
+    Serial.print(" INA219 => Voltage: ");
     Serial.print(busVoltage, 3);
     Serial.print(" V | Current: ");
     Serial.print(current_mA, 2);
@@ -195,7 +195,7 @@ void readADXL345() {
                        String(latitude, 6) + "," +
                        String(longitude, 6);
       Blynk.virtualWrite(V10, mapLink);
-      Serial.println("📍 Accident Location sent to V10!");
+      Serial.println(" Accident Location sent to V10!");
     }
 
     Blynk.logEvent("impact_alert", "Accident detected");
@@ -219,11 +219,11 @@ bool getGPSLocation(unsigned long timeout) {
     delay(2000);
   }
 
-  Serial.println("❌ GPS timeout");
+  Serial.println(" GPS timeout");
   return false;
 }
 
-// ✅ ORIGINAL WORKING GPS PARSER (UNCHANGED)
+//  ORIGINAL WORKING GPS PARSER (UNCHANGED)
 bool parseGPSData(String data) {
   int index = data.indexOf("+CGNSINF:");
   if (index == -1) return false;
@@ -244,7 +244,7 @@ bool parseGPSData(String data) {
   latitude  = sub.substring(commas[2] + 1, commas[3]).toFloat();
   longitude = sub.substring(commas[3] + 1, commas[4]).toFloat();
 
-  Serial.print("✅ GPS: ");
+  Serial.print(" GPS: ");
   Serial.print(latitude, 6);
   Serial.print(", ");
   Serial.println(longitude, 6);
