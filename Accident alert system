@@ -1,0 +1,178 @@
+/************************************************************
+ * PROJECT: ESP32 BASED ACCIDENT ALERT SYSTEM
+ 
+ *
+ * ================= HARDWARE CONNECTIONS =================
+ *
+ * -------- ESP32 ↔ SIM808 (GSM + GPS) ----------
+ * SIM808 TXD  → ESP32 GPIO 16 (RX)
+ * SIM808 RXD  → ESP32 GPIO 17 (TX)
+ * SIM808 GND  → ESP32 GND
+ * SIM808 VCC  → External 12v, 2A Power Supply (IMPORTANT)
+ * SIM808 GSM ANT → External GSM Antenna
+ * SIM808 GPS ANT → External Active GPS Antenna
+ *
+ * -------- ESP32 ↔ ADXL345 (I2C Accelerometer) ----------
+ * ADXL345 VCC → ESP32 3.3V 
+ * ADXL345 GND → ESP32 GND
+ * ADXL345 SDA → ESP32 GPIO 21
+ * ADXL345 SCL → ESP32 GPIO 22
+ * -------- IMPORTANT NOTES ----------
+ * • TEST GPS OUTDOORS FOR LOCATION FIX
+ */
+#include <HardwareSerial.h>
+#include <Wire.h>
+#include <Adafruit_ADXL345_U.h>
+#include <math.h>
+
+/******** SIM808 ********/
+HardwareSerial sim808(1);    // RX=16, TX=17
+const String MY_PHONE = "+917028552787";
+
+/******** ADXL345 ********/
+Adafruit_ADXL345_Unified accel = Adafruit_ADXL345_Unified(12345);
+bool accidentDetected = false;
+
+/******** GPS ********/
+float latitude = 0.0;
+float longitude = 0.0;
+
+void setup() {
+  Serial.begin(115200);
+  sim808.begin(9600, SERIAL_8N1, 16, 17);
+  Wire.begin(21, 22);
+
+  delay(3000);
+  Serial.println("🚗 Accident Alert System Starting...");
+
+  // SIM808 Init
+  sendATCommand("AT", "OK", 2000);
+  sendATCommand("AT+CMGF=1", "OK", 1000);
+  powerOnGPS();
+
+  // ADXL345 Init
+  if (!accel.begin()) {
+    Serial.println("❌ ADXL345 NOT detected");
+    while (1);
+  }
+  accel.setRange(ADXL345_RANGE_16_G);
+
+  Serial.println("✅ System Ready – Monitoring Accident");
+}
+
+void loop() {
+  if (!accidentDetected) {
+    detectAccident();
+  }
+  delay(200);
+}
+
+/******** ACCIDENT DETECTION ********/
+void detectAccident() {
+  sensors_event_t event;
+  accel.getEvent(&event);
+
+  float ax = event.acceleration.x;
+  float ay = event.acceleration.y;
+  float az = event.acceleration.z;
+
+  // Convert to G-force
+  float gForce = sqrt(ax * ax + ay * ay + az * az) / 9.8;
+
+  Serial.print("G-Force: ");
+  Serial.println(gForce);
+
+  // Accident threshold (adjust if needed)
+  if (gForce >= 3.5 && !accidentDetected) {
+    accidentDetected = true;
+
+    Serial.println("🚨 ACCIDENT DETECTED 🚨");
+
+    // Instant alert
+    sendSMS(MY_PHONE, "🚨 ACCIDENT DETECTED!\nTrying to get location...");
+
+    // GPS Location
+    if (getGPSLocation(30000)) {
+      String link = "https://maps.google.com/?q=" +
+                    String(latitude, 6) + "," +
+                    String(longitude, 6);
+
+      sendSMS(MY_PHONE,
+              "🚨 ACCIDENT ALERT 🚨\nLocation:\n" + link);
+    } else {
+      sendSMS(MY_PHONE,
+              "🚨 ACCIDENT ALERT 🚨\nGPS Fix Failed");
+    }
+  }
+}
+
+/******** GPS ********/
+void powerOnGPS() {
+  Serial.println("Powering GPS...");
+  sendATCommand("AT+CGNSPWR=1", "OK", 1000);
+}
+
+bool getGPSLocation(unsigned long timeout) {
+  unsigned long start = millis();
+
+  while (millis() - start < timeout) {
+    String gpsData = sendATCommand("AT+CGNSINF", "OK", 3000);
+    Serial.println(gpsData);
+
+    if (parseGPSData(gpsData)) return true;
+    delay(2000);
+  }
+  return false;
+}
+
+bool parseGPSData(String data) {
+  if (data.indexOf("+CGNSINF: 1,1") == -1) {
+    Serial.println("⏳ Waiting for GPS Fix...");
+    return false;
+  }
+
+  int i1 = data.indexOf(",", data.indexOf(",") + 1);
+  int i2 = data.indexOf(",", i1 + 1);
+  int i3 = data.indexOf(",", i2 + 1);
+  int i4 = data.indexOf(",", i3 + 1);
+  int i5 = data.indexOf(",", i4 + 1);
+
+  latitude  = data.substring(i3 + 1, i4).toFloat();
+  longitude = data.substring(i4 + 1, i5).toFloat();
+
+  return (latitude != 0.0 && longitude != 0.0);
+}
+
+/******** AT COMMAND ********/
+String sendATCommand(String cmd, String expected, unsigned long timeout) {
+  while (sim808.available()) sim808.read();
+
+  sim808.println(cmd);
+  unsigned long start = millis();
+  String response = "";
+
+  while (millis() - start < timeout) {
+    while (sim808.available()) {
+      response += (char)sim808.read();
+    }
+    if (response.indexOf(expected) != -1) break;
+  }
+  return response;
+}
+
+/******** SEND SMS ********/
+bool sendSMS(String number, String message) {
+  Serial.println("📩 Sending SMS...");
+
+  sim808.print("AT+CMGS=\"");
+  sim808.print(number);
+  sim808.println("\"");
+  delay(1000);
+
+  sim808.print(message);
+  sim808.write(26); // CTRL+Z
+  delay(5000);
+
+  Serial.println("✅ SMS Sent");
+  return true;
+}
