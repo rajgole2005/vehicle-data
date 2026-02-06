@@ -1,0 +1,302 @@
+/*
+  ESP32 + SIM808 + Hall Effect Sensor + ADXL345 + LM35 + INA219 + Blynk IoT
+  -----------------------------------------------------------------
+  Author: Raj Gole 
+*/
+
+#define BLYNK_TEMPLATE_ID "TMPL3VONicBeY"
+#define BLYNK_TEMPLATE_NAME "IOT vehicle data"
+#define BLYNK_AUTH_TOKEN "Daqm9oKgiPSJBAfVvQttBiHPc64j1oR5"
+
+#define USE_WIFI true
+
+// ------------------- Libraries -------------------
+#include <WiFi.h>
+#include <BlynkSimpleEsp32.h>
+#include <Wire.h>
+#include <Adafruit_Sensor.h>
+#include <Adafruit_ADXL345_U.h>
+#include <Adafruit_INA219.h>
+#include <math.h>
+
+// ------------------- WiFi -------------------
+char ssid[] = "VivoY725G";
+char pass[] = "123456789";
+
+// ------------------- SIM808 -------------------
+HardwareSerial sim808(1);
+const String MY_PHONE = "+917588161021";
+
+// ------------------- Hall Sensor -------------------
+#define HALL_PIN 27
+volatile unsigned long pulseCount = 0;
+unsigned long lastTime = 0;
+float speedKmph = 0.0;
+const float wheelDiameter = 0.65;
+const int pulsesPerRevolution = 1;
+
+// ------------------- LM35 -------------------
+#define LM35_PIN 34
+float temperatureC = 0.0;
+
+// ------------------- GPS -------------------
+float latitude = 0.0;
+float longitude = 0.0;
+
+// ------------------- ADXL345 -------------------
+Adafruit_ADXL345_Unified accel = Adafruit_ADXL345_Unified(12345);
+
+// ------------------- INA219 -------------------
+Adafruit_INA219 ina219;
+float busVoltage = 0.0;
+float current_mA = 0.0;
+
+// ------------------- Blynk -------------------
+BlynkTimer timer;
+
+// ------------------- Function Declarations -------------------
+void IRAM_ATTR countPulse();
+void updateSpeed();
+void readLM35();
+void readADXL345();
+void checkIncomingSMS();
+bool getGPSLocation(unsigned long timeout);
+bool parseGPSData(String data);
+void powerOnGPS();
+String sendATCommand(String cmd, String expected, unsigned long timeout);
+bool sendSMS(String number, String message);
+String extractPhoneNumber(String response);
+
+// ------------------- SETUP -------------------
+void setup() {
+  Serial.begin(115200);
+
+  pinMode(HALL_PIN, INPUT_PULLUP);
+  pinMode(LM35_PIN, INPUT);
+  attachInterrupt(digitalPinToInterrupt(HALL_PIN), countPulse, RISING);
+
+  sim808.begin(9600, SERIAL_8N1, 16, 17);
+  delay(3000);
+
+  sendATCommand("AT", "OK", 2000);
+  sendATCommand("ATE0", "OK", 1000);
+  sendATCommand("AT+CMGF=1", "OK", 1000);
+  sendATCommand("AT+CNMI=1,2,0,0,0", "OK", 1000);
+  powerOnGPS();
+
+  Wire.begin(21, 22);
+
+  accel.begin();
+  accel.setRange(ADXL345_RANGE_16_G);
+
+  if (ina219.begin()) {
+    Serial.println("✅ INA219 ready");
+  } else {
+    Serial.println("❌ INA219 not detected");
+  }
+
+  if (USE_WIFI) {
+    Blynk.begin(BLYNK_AUTH_TOKEN, ssid, pass);
+  }
+
+  timer.setInterval(5000L, readADXL345);
+  timer.setInterval(5000L, readLM35);
+}
+
+// ------------------- LOOP -------------------
+void loop() {
+  updateSpeed();
+  checkIncomingSMS();
+
+  if (USE_WIFI) {
+    Blynk.run();
+    timer.run();
+  }
+}
+
+// ------------------- Hall ISR -------------------
+void IRAM_ATTR countPulse() {
+  pulseCount++;
+}
+
+// ------------------- Speed -------------------
+void updateSpeed() {
+  if (millis() - lastTime >= 1000) {
+    detachInterrupt(digitalPinToInterrupt(HALL_PIN));
+
+    float distancePerRev = 3.1416 * wheelDiameter;
+    speedKmph = (pulseCount * distancePerRev) * 3.6;
+
+    pulseCount = 0;
+    lastTime = millis();
+
+    Serial.print("Speed: ");
+    Serial.print(speedKmph);
+    Serial.println(" km/h");
+
+    Blynk.virtualWrite(V1, speedKmph);
+
+    attachInterrupt(digitalPinToInterrupt(HALL_PIN), countPulse, RISING);
+  }
+}
+
+// ------------------- LM35 -------------------
+void readLM35() {
+  int adc = analogRead(LM35_PIN);
+  float v = (adc / 4095.0) * 3.3;
+  temperatureC = v * 100.0;
+
+  Serial.print("🌡 LM35 Temperature: ");
+  Serial.print(temperatureC);
+  Serial.println(" °C");
+
+  Blynk.virtualWrite(V11, temperatureC);
+}
+
+// ------------------- ADXL345 + ACCIDENT -------------------
+void readADXL345() {
+  sensors_event_t event;
+  accel.getEvent(&event);
+
+  float mag = sqrt(
+    event.acceleration.x * event.acceleration.x +
+    event.acceleration.y * event.acceleration.y +
+    event.acceleration.z * event.acceleration.z
+  );
+
+  Serial.print("ADXL345 => X: ");
+  Serial.print(event.acceleration.x);
+  Serial.print(" Y: ");
+  Serial.print(event.acceleration.y);
+  Serial.print(" Z: ");
+  Serial.print(event.acceleration.z);
+  Serial.print(" | Mag: ");
+  Serial.println(mag);
+
+  if (mag > 5.0) {
+    Serial.println("⚠ Accident Detected! Magnitude > 5.0 m/s²");
+
+    // ---------- INA219 READ ONLY HERE ----------
+    busVoltage = ina219.getBusVoltage_V();
+    current_mA = ina219.getCurrent_mA();
+
+    Serial.print("🔋 INA219 => Voltage: ");
+    Serial.print(busVoltage, 3);
+    Serial.print(" V | Current: ");
+    Serial.print(current_mA, 2);
+    Serial.println(" mA");
+
+    Blynk.virtualWrite(V8, "⚠ Accident Detected");
+    Blynk.virtualWrite(V9, busVoltage);
+    Blynk.virtualWrite(V2, current_mA);
+
+    if (getGPSLocation(20000)) {
+      String mapLink = "https://maps.google.com/?q=" +
+                       String(latitude, 6) + "," +
+                       String(longitude, 6);
+      Blynk.virtualWrite(V10, mapLink);
+      Serial.println("📍 Accident Location sent to V10!");
+    }
+
+    Blynk.logEvent("impact_alert", "Accident detected");
+  } else {
+    Blynk.virtualWrite(V8, "✅ Normal");
+  }
+}
+
+// ------------------- GPS -------------------
+void powerOnGPS() {
+  sendATCommand("AT+CGNSPWR=1", "OK", 1000);
+  sendATCommand("AT+CGNSSEQ=RMC", "OK", 1000);
+}
+
+bool getGPSLocation(unsigned long timeout) {
+  unsigned long startTime = millis();
+
+  while (millis() - startTime < timeout) {
+    String gpsData = sendATCommand("AT+CGNSINF", "OK", 2000);
+    if (parseGPSData(gpsData)) return true;
+    delay(2000);
+  }
+
+  Serial.println("❌ GPS timeout");
+  return false;
+}
+
+// ✅ ORIGINAL WORKING GPS PARSER (UNCHANGED)
+bool parseGPSData(String data) {
+  int index = data.indexOf("+CGNSINF:");
+  if (index == -1) return false;
+
+  String sub = data.substring(index);
+  int commas[20];
+  int cCount = 0;
+
+  for (int i = 0; i < sub.length(); i++) {
+    if (sub[i] == ',') commas[cCount++] = i;
+  }
+
+  if (cCount < 6) return false;
+
+  int fixStatus = sub.substring(commas[0] + 1, commas[1]).toInt();
+  if (fixStatus != 1) return false;
+
+  latitude  = sub.substring(commas[2] + 1, commas[3]).toFloat();
+  longitude = sub.substring(commas[3] + 1, commas[4]).toFloat();
+
+  Serial.print("✅ GPS: ");
+  Serial.print(latitude, 6);
+  Serial.print(", ");
+  Serial.println(longitude, 6);
+
+  return true;
+}
+
+// ------------------- SMS -------------------
+void checkIncomingSMS() {
+  while (sim808.available()) {
+    String r = sim808.readString();
+    if (r.indexOf("+CMT:") != -1) {
+      String sender = extractPhoneNumber(r);
+      if (getGPSLocation(20000)) {
+        String link = "https://maps.google.com/?q=" +
+                      String(latitude,6) + "," +
+                      String(longitude,6);
+        sendSMS(sender, link);
+      }
+    }
+  }
+}
+
+String extractPhoneNumber(String r) {
+  int s = r.indexOf("\"") + 1;
+  int e = r.indexOf("\"", s);
+  return r.substring(s, e);
+}
+
+String sendATCommand(String cmd, String exp, unsigned long t) {
+  Serial.print("CMD: ");
+  Serial.println(cmd);
+  sim808.println(cmd);
+
+  String r = "";
+  unsigned long st = millis();
+  while (millis() - st < t) {
+    while (sim808.available()) r += (char)sim808.read();
+    if (r.indexOf(exp) != -1) break;
+  }
+
+  Serial.println(r);
+  return r;
+}
+
+bool sendSMS(String num, String msg) {
+  sim808.print("AT+CMGS=\""); 
+  sim808.print(num); 
+  sim808.println("\"");
+  delay(1000);
+  sim808.print(msg);
+  sim808.write(26);
+  delay(3000);
+  return true;
+}
